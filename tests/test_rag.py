@@ -16,20 +16,50 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-import pytest
+from rag_service import build_prompt, groundedness_score, retrieve
+
+INSTRUCTION = (
+    'Answer the question using only the context. If the context does not '
+    'contain the answer, say "I don\'t know."'
+)
 
 
 def test_retrieve_returns_k_or_fewer():
     """retrieve(query, k=N) should return at most N items, each a dict."""
-    pytest.fail("Not implemented — write your test here")
+    results = retrieve("how do I rebase a feature branch", k=5)
+    assert isinstance(results, list)
+    assert len(results) <= 5
+    for item in results:
+        assert isinstance(item, dict)
+        for key in ("doc_id", "title", "answer_text"):
+            assert key in item
 
 
 def test_build_prompt_includes_context():
     """build_prompt(query, contexts) should include all context titles in the
     rendered prompt and the literal string 'Question:' before the query."""
-    pytest.fail("Not implemented — write your test here")
+    query = "sample question"
+    contexts = [
+        {
+            "doc_id": f"id{i}",
+            "title": f"Title {i}",
+            "answer_text": f"answer content {i}",
+        }
+        for i in range(1, 6)
+    ]
+    prompt = build_prompt(query, contexts)
+    assert INSTRUCTION in prompt
+    for i in range(1, 6):
+        assert f"[{i}] Title {i}:" in prompt
+    assert "Question: sample question" in prompt
+    assert prompt.rstrip().endswith("Answer:")
 
 
 def test_groundedness_zero_for_unrelated_answer():
     """groundedness_score(unrelated_answer, contexts) should be ~ 0.0."""
-    pytest.fail("Not implemented — write your test here")
+    contexts = [
+        {"answer_text": "the quick brown fox"},
+        {"answer_text": "jumps over the lazy dog"},
+    ]
+    score = groundedness_score("xyzzy plugh quux", contexts)
+    assert score <= 0.1
