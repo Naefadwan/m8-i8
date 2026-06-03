@@ -1,21 +1,21 @@
-# Module 8 Integration — Retrieval-Augmented Service
+# Module 8 Integration — RAG Service
 
-Build a complete retrieval-augmented mini-service: retrieve top-k context from
-Weaviate, construct a context-injected prompt, call `flan-t5-base`, return the
-answer with the retrieved context, and evaluate end-to-end on a 30-question set.
+## Overview
 
-Full assignment instructions are on the **Integration Task page** in
-TalentLMS → Module 8 → Integration Task.
-
-> **TODO (replace this README before submitting):** Rewrite this file to cover
-> the five sections in Task 9 of the guide — Overview, Setup, How to run it,
-> Eval output (paste your `evaluate_rag` result here including the four headline
-> metric keys), and Known limitations. The autograder will not accept this
-> placeholder README.
+This project is a small retrieval-augmented generation (RAG) service over a technical Q&A corpus stored in Weaviate. For each user question, the pipeline hybrid-retrieves the top five posts, builds a fixed instruction prompt from their `answer_text` fields, runs `google/flan-t5-base` with greedy decoding, and returns the answer together with the retrieved contexts and prompt. An evaluation harness scores keyword recall on answerable questions, abstention on borderline questions, and a stopword-stripped token-overlap **groundedness** metric on both row classes.
 
 ## Setup
 
-1. Bring up Weaviate locally:
+1. Create and activate the project virtual environment (if you have not already):
+
+   ```bash
+   python -m venv venv
+   source venv/bin/activate
+   pip install -r requirements.txt
+   ```
+
+2. Start Weaviate on port 8080 and confirm it is ready:
+
    ```bash
    docker run -d --name weaviate-int \
      -p 8080:8080 \
@@ -23,65 +23,103 @@ TalentLMS → Module 8 → Integration Task.
      -e ENABLE_MODULES= \
      -e PERSISTENCE_DATA_PATH=/var/lib/weaviate \
      semitechnologies/weaviate:1.24.10
+
+   curl http://localhost:8080/v1/.well-known/ready   # expect HTTP 200
    ```
 
-2. Install dependencies (cached from the lab — should be fast):
+3. Ingest the corpus once (idempotent):
+
    ```bash
-   pip install -r requirements.txt
+   ./venv/bin/python ingest.py
    ```
 
-3. Ingest the corpus once (idempotent — safe to re-run):
+   Or the equivalent one-liner:
+
    ```bash
-   python ingest.py
+   ./venv/bin/python -c "from index_helpers import index_corpus_if_needed; from sentence_transformers import SentenceTransformer; import weaviate; index_corpus_if_needed(weaviate.Client('http://localhost:8080'), 'data/corpus.jsonl', SentenceTransformer('all-MiniLM-L6-v2'))"
    ```
 
-4. Implement `rag_service.py` (the 6 functions: `retrieve`, `build_prompt`,
-   `generate`, `rag_pipeline`, `groundedness_score`, `evaluate_rag`).
+4. Run tests:
 
-5. Replace the `pytest.fail(...)` stubs in `tests/test_rag.py` with real
-   assertions (3 required tests).
-
-6. Run the autograder locally:
    ```bash
-   pytest tests/ -v
+   ./venv/bin/pytest tests/ -v
    ```
 
-7. Open a PR on branch `integration-8-rag-service`.
+## How to run it
 
-## What to Expect from the Canonical Baseline
+From the repo root with the venv active and Weaviate running:
 
-See the guide's framing block (top of the Integration Task page) for the
-expected ranges of the four headline evaluation metrics under the canonical
-methodology. The low main-keyword-recall result is **expected** and is a
-property of the generator under the abstention prompt — not a bug in your
-pipeline.
+```python
+from rag_service import rag_pipeline
 
-The Tier 1 challenge formalises this with an intervention experiment.
+result = rag_pipeline("how do I rebase a feature branch", k=5)
+```
 
-## PR description must include
+The returned dict has four keys:
 
-- The full `evaluate_rag` output (all four headline metric keys).
-- Two example queries with answers + groundedness scores (one high, one low).
-- Paste your PR URL into TalentLMS → Module 8 → Integration Task.
+| Key | Description |
+|-----|-------------|
+| `query` | The input question |
+| `answer` | Model output from flan-t5-base |
+| `contexts` | List of up to five dicts: `doc_id`, `title`, `answer_text` |
+| `prompt` | Full prompt sent to the generator |
 
-## Files
+Full eval over `data/rag_eval.jsonl`:
 
-- `rag_service.py` — your implementation (6 functions; `STOPWORDS` and
-  `ABSTAIN_PHRASES` constants are pre-populated — do not modify).
-- `index_helpers.py` — provided helpers: `index_corpus_if_needed`,
-  `bm25_search`, `dense_search`, `hybrid_search` (you don't implement these).
-- `ingest.py` — runnable driver (no edits needed).
-- `data/corpus.jsonl` — same technical-Q&A corpus as the lab.
-- `data/rag_eval.jsonl` — 30-row eval set (`single_fact` / `single_doc_synthesis`
-  / `borderline` mix).
-- `tests/test_rag.py` — 3 learner-written test stubs (replace `pytest.fail`).
-- `tests/test_autograder.py` — 11 autograder tests.
-- `LICENSE` + `ATTRIBUTION.md` — corpus license (CC BY-SA) and attribution.
+```python
+from rag_service import evaluate_rag
+metrics = evaluate_rag("data/rag_eval.jsonl")
+```
 
-## Resubmissions
+## Eval output
 
-Accepted through Saturday of the assignment week.
+Headline metrics from `evaluate_rag("data/rag_eval.jsonl")` on this machine:
+
+| Metric | Value |
+|--------|-------|
+| `answer_keyword_recall_main` | 0.0 |
+| `borderline_abstain_rate` | 0.6 |
+| `mean_groundedness_main` | 0.6333 |
+| `mean_groundedness_borderline` | 0.8667 |
+
+Example **answerable** row (`single_fact`, row 8) — correct abstention phrase, zero groundedness, no keywords matched:
+
+```json
+{
+  "row_index": 8,
+  "difficulty": "single_fact",
+  "question": "What Dijkstra paper number is referenced as the original source for the FORTRAN ENTRY statement discussion?",
+  "answer": "I don't know.",
+  "groundedness": 0.0,
+  "matched_keywords": []
+}
+```
+
+Example **borderline** row (row 26) — correctly abstained via `ABSTAIN_PHRASES`:
+
+```json
+{
+  "row_index": 26,
+  "difficulty": "borderline",
+  "question": "What does the corpus say about the precise battery life impact of using OsmandMapCreator for offline vector maps?",
+  "answer": "I don't know.",
+  "groundedness": 0.6667,
+  "abstained": true
+}
+```
+
+## Known limitations
+
+1. **`answer_keyword_recall_main` baseline is near zero (~0.00–0.10).** Under the canonical abstention prompt and `flan-t5-base`, the generator rarely emits the eval set’s expected technical keywords even when retrieval surfaces relevant posts. That low recall reflects generator behavior, not necessarily broken retrieval.
+
+2. **512-token input ceiling.** Prompts are truncated at 512 tokenizer tokens; long titles plus five 80-token `answer_text` slices can crowd out tail context before generation.
+
+3. **`groundedness_score` ignores paraphrase.** Overlap is literal token intersection after stopword removal; a correct paraphrase with no shared content words scores low, while a short hallucination that reuses context tokens can score high.
+
+4. **English-only stopwords.** `STOPWORDS` is a fixed English list; non-English answers or corpus tokens are not handled specially.
+
+5. **CPU latency.** `flan-t5-base` is loaded once at import, but a full 30-row `evaluate_rag` run still takes on the order of one minute on CPU.
 
 ## License
 
-This repository is provided for educational use only. See [LICENSE](LICENSE) for terms. Corpus content is governed separately by the CC BY-SA notices in [ATTRIBUTION.md](ATTRIBUTION.md) and `data/LICENSE`.
+Educational use only. See [LICENSE](LICENSE). Corpus: CC BY-SA in [ATTRIBUTION.md](ATTRIBUTION.md) and `data/LICENSE`.
